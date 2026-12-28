@@ -3,21 +3,40 @@ const http = require("http");
 const port = Number(process.env.PORT) || 3000;
 const appLabel = process.env.APP_LABEL || "DeployVera Free IP Probe";
 
-function getClientIp(req) {
-  const xff = req.headers["x-forwarded-for"];
-  if (xff) return String(xff).split(",")[0].trim();
-  const realIp = req.headers["x-real-ip"];
-  if (realIp) return String(realIp).trim();
-  const addr = req.socket.remoteAddress || "";
-  return addr.replace(/^::ffff:/, "");
-}
-
 function isPrivateIp(ip) {
   if (!ip) return true;
   if (ip === "127.0.0.1" || ip === "::1" || ip === "localhost") return true;
   if (ip.startsWith("10.") || ip.startsWith("192.168.")) return true;
   if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return true;
   return false;
+}
+
+function pickFirstValidIp(raw) {
+  if (!raw) return "";
+  const parts = String(raw)
+    .split(",")
+    .map((s) => s.trim().replace(/^::ffff:/, ""))
+    .filter(Boolean);
+  for (const ip of parts) {
+    if (!isPrivateIp(ip) && /^[a-fA-F0-9.:]+$/.test(ip)) {
+      return ip;
+    }
+  }
+  return parts[0] || "";
+}
+
+function getClientIp(req) {
+  const cfIp = pickFirstValidIp(req.headers["cf-connecting-ip"]);
+  if (cfIp) return cfIp;
+
+  const realIp = pickFirstValidIp(req.headers["x-real-ip"]);
+  if (realIp) return realIp;
+
+  const xffIp = pickFirstValidIp(req.headers["x-forwarded-for"]);
+  if (xffIp) return xffIp;
+
+  const addr = req.socket.remoteAddress || "";
+  return addr.replace(/^::ffff:/, "");
 }
 
 function fetchJson(url) {
@@ -317,11 +336,13 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    const displayHost = req.headers["x-forwarded-host"] || req.headers.host || "";
+
     return sendJson(res, 200, {
       app: appLabel,
       ip: targetIp || "unknown",
       geo,
-      host: req.headers.host || "",
+      host: displayHost,
       time: new Date().toISOString()
     });
   }
